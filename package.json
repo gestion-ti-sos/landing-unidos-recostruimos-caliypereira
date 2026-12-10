@@ -9,14 +9,18 @@
     "dev": "astro dev",
     "build": "astro build",
     "preview": "astro preview",
-    "astro": "astro"
+    "astro": "astro",
+    "test": "vitest run"
   },
   "dependencies": {
-    "@astrojs/preact": "^6.0.3",
-    "@tailwindcss/vite": "^4.3.3",
-    "@vercel/node": "^5.10.1",
-    "astro": "^7.2.3",
-    "preact": "^10.29.8",
-    "tailwindcss": "^4.3.3"
+    "@astrojs/preact": "^6.1.6",
+    "@tailwindcss/vite": "^4.3.5",
+    "astro": "^7.4.14",
+    "preact": "^11.3.0",
+    "tailwindcss": "^4.3.5"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
   }
 }

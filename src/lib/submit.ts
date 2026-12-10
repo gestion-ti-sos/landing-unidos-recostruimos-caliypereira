@@ -1,13 +1,20 @@
 import type { FormValues } from '../data/types';
 import { allFields } from '../data/schema';
 import { isFieldVisible } from './validation';
-import { compressImages } from './media';
+import { MAX_REQUEST_BYTES } from './limits';
+import {
+  describeHttpFailure,
+  networkFailure,
+  tooLargeError,
+  type SizeEntry,
+  type SubmitError,
+} from './errors';
 import { fieldRequiresOtherDetail, getOtherDetailFieldId } from './other-detail';
 
-export interface SubmitResult {
-  ok: boolean;
-  error?: string;
-}
+export type SubmitResult = { ok: true } | { ok: false; error: SubmitError };
+
+/** Tiempo máximo de espera de la petición completa (el proxy tiene maxDuration de 60 s). */
+const CLIENT_TIMEOUT_MS = 65_000;
 
 export interface SubmitMeta {
   /** Tiempo real (en segundos) que tardó la persona en llenar el formulario. */
@@ -27,8 +34,8 @@ export async function buildFormData(values: FormValues, meta?: SubmitMeta): Prom
       if (field.type === 'file') {
         const files = (Array.isArray(value) ? value : []) as File[];
         if (files.length > 0) {
-          const toSend = field.compressImages ? await compressImages(files) : files;
-          for (const file of toSend) formData.append(field.id, file, file.name);
+          // Las imágenes ya se comprimen al seleccionarlas (ver Wizard.tsx).
+          for (const file of files) formData.append(field.id, file, file.name);
         }
       } else if (Array.isArray(value)) {
         for (const v of value) formData.append(`${field.id}[]`, String(v));
@@ -55,26 +62,65 @@ export async function buildFormData(values: FormValues, meta?: SubmitMeta): Prom
   return formData;
 }
 
-export async function submitForm(values: FormValues, meta?: SubmitMeta): Promise<SubmitResult> {
-  if (!ENDPOINT) {
-    return {
-      ok: false,
-      error:
-        'No hay un endpoint configurado (PUBLIC_FORM_ENDPOINT). Define la variable de entorno con la URL de tu backend.',
-    };
+/** Peso de los archivos de cada campo visible, para explicar qué reducir. */
+export function collectFileSizes(values: FormValues): SizeEntry[] {
+  const entries: SizeEntry[] = [];
+  for (const field of allFields) {
+    if (field.type !== 'file' || !isFieldVisible(field, values)) continue;
+    const files = ((values[field.id] as File[] | undefined) ?? []).filter(Boolean);
+    const bytes = files.reduce((sum, f) => sum + f.size, 0);
+    if (bytes > 0) entries.push({ fieldId: field.id, label: field.label, bytes });
   }
+  return entries;
+}
+
+async function readJsonBody(res: Response): Promise<unknown> {
+  try {
+    return await res.json();
+  } catch {
+    return undefined; // HTML, texto plano o vacío (ej. 413 de Vercel)
+  }
+}
+
+export async function submitForm(values: FormValues, meta?: SubmitMeta): Promise<SubmitResult> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { ok: false, error: networkFailure('offline') };
+  }
+
+  const sizeEntries = collectFileSizes(values);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CLIENT_TIMEOUT_MS);
 
   try {
     const formData = await buildFormData(values, meta);
-    const res = await fetch(ENDPOINT, { method: 'POST', body: formData });
+
+    // Peso real de la petición (multipart incluido). Si Vercel la va a
+    // rechazar con un 413 mudo, lo detectamos aquí y explicamos por qué.
+    const totalBytes = (await new Response(formData).blob()).size;
+    if (totalBytes > MAX_REQUEST_BYTES) {
+      return { ok: false, error: tooLargeError(totalBytes, sizeEntries) };
+    }
+
+    const res = await fetch(ENDPOINT, { method: 'POST', body: formData, signal: controller.signal });
     if (!res.ok) {
-      return { ok: false, error: `El servidor respondió con un error (${res.status}). Intenta de nuevo.` };
+      const body = await readJsonBody(res);
+      return {
+        ok: false,
+        error: describeHttpFailure({
+          status: res.status,
+          body,
+          vercelError: res.headers.get('x-vercel-error'),
+          sizeEntries,
+          totalBytes,
+        }),
+      };
     }
     return { ok: true };
-  } catch {
-    return {
-      ok: false,
-      error: 'No se pudo enviar. Revisa tu conexión — tus respuestas siguen guardadas en este dispositivo.',
-    };
+  } catch (err) {
+    const aborted = err instanceof DOMException && err.name === 'AbortError';
+    const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    return { ok: false, error: networkFailure(aborted ? 'timeout' : offline ? 'offline' : 'network') };
+  } finally {
+    clearTimeout(timer);
   }
 }

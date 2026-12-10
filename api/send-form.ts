@@ -13,15 +13,19 @@ import { createHmac } from "node:crypto";
  * el string literal `"{}"`, no sobre los bytes del body.
  */
 
-const MAX_BODY_BYTES = 4 * 1024 * 1024; // 4 MB, por debajo del límite de 4.5MB de Vercel
+// 4 MB, por debajo del límite de 4.5MB de Vercel. Mantener sincronizado con
+// MAX_REQUEST_BYTES en src/lib/limits.ts (esta función no puede importar de src/).
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
-const NEST_API_BASE_URL = process.env.API_BASE_URL!;
+const NEST_API_BASE_URL = process.env.API_BASE_URL;
 const NEST_FORM_PATH = "/email/send-todos-unidos-cali-pereira";
-const CLIENT_ID = process.env.EMAIL_CLIENT_ID!;
-const CLIENT_SECRET = process.env.EMAIL_CLIENT_SECRET!;
+const CLIENT_ID = process.env.EMAIL_CLIENT_ID;
+const CLIENT_SECRET = process.env.EMAIL_CLIENT_SECRET;
 
 const MAX_ATTEMPTS = 3;
-const ATTEMPT_TIMEOUT_MS = 10_000;
+// 3 intentos x 15 s + esperas < maxDuration (60 s) de vercel.json.
+const ATTEMPT_TIMEOUT_MS = 15_000;
+// Solo errores transitorios del servidor; los 4xx nunca se reintentan.
 const RETRYABLE_STATUS = new Set([502, 503, 504]);
 
 interface SignRequestParams {
@@ -61,11 +65,17 @@ function backendErrorResponse(status: number, responseText: string): Response {
     const parsed = JSON.parse(responseText);
     return jsonResponse(clientStatus, parsed);
   } catch {
-    return jsonResponse(clientStatus, { error: "No se pudo enviar el formulario" });
+    // Cuerpo no JSON (HTML de un proxy/ingress, texto plano, vacío).
+    return jsonResponse(clientStatus, { error: "No se pudo enviar el formulario", code: "BACKEND_ERROR" });
   }
 }
 
 export async function POST(request: Request): Promise<Response> {
+  if (!NEST_API_BASE_URL || !CLIENT_ID || !CLIENT_SECRET) {
+    console.error("[send-form] faltan variables de entorno: API_BASE_URL, EMAIL_CLIENT_ID o EMAIL_CLIENT_SECRET");
+    return jsonResponse(500, { error: "El servicio no está configurado correctamente", code: "MISSING_CONFIG" });
+  }
+
   const contentType = request.headers.get("content-type") ?? "";
   if (!contentType.startsWith("multipart/form-data")) {
     return jsonResponse(400, { error: "Se esperaba multipart/form-data" });
@@ -76,6 +86,7 @@ export async function POST(request: Request): Promise<Response> {
     return jsonResponse(413, {
       error:
         "El formulario (fotos + documentos) pesa demasiado para enviarse. Quita algunas fotos, o usa el enlace externo para el material más pesado.",
+      code: "PAYLOAD_TOO_LARGE",
     });
   }
 
@@ -91,6 +102,7 @@ export async function POST(request: Request): Promise<Response> {
       return jsonResponse(413, {
         error:
           "El formulario (fotos + documentos) pesa demasiado para enviarse. Quita algunas fotos, o usa el enlace externo para el material más pesado.",
+        code: "PAYLOAD_TOO_LARGE",
       });
     }
     console.error("Error leyendo el body del formulario:", err);
@@ -155,10 +167,10 @@ export async function POST(request: Request): Promise<Response> {
         continue;
       }
 
-      return jsonResponse(502, { error: "No se pudo enviar el formulario" });
+      return jsonResponse(502, { error: "No se pudo enviar el formulario", code: "UPSTREAM_UNREACHABLE" });
     }
   }
 
   // No se alcanza, pero TypeScript necesita un retorno explícito.
-  return jsonResponse(502, { error: "No se pudo enviar el formulario" });
+  return jsonResponse(502, { error: "No se pudo enviar el formulario", code: "UPSTREAM_UNREACHABLE" });
 }

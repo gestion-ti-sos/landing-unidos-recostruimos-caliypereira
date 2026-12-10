@@ -1,5 +1,22 @@
 import type { Field, FormValues } from '../data/types';
+import { allFields } from '../data/schema';
 import { fieldRequiresOtherDetail, getOtherDetailFieldId } from './other-detail';
+import { MAX_REQUEST_BYTES } from './limits';
+import { formatBytes } from './media';
+
+/** Reserva para los campos de texto y el overhead multipart. */
+const FORM_TEXT_MARGIN_BYTES = 300 * 1024;
+
+/** Suma el peso de los archivos de todos los campos de archivo visibles. */
+export function totalFileBytes(values: FormValues): number {
+  let total = 0;
+  for (const f of allFields) {
+    if (f.type !== 'file' || !isFieldVisible(f, values)) continue;
+    const files = values[f.id];
+    if (Array.isArray(files)) for (const file of files as File[]) total += file?.size ?? 0;
+  }
+  return total;
+}
 
 export function isFieldVisible(field: Field, values: FormValues): boolean {
   return field.visibleIf ? field.visibleIf(values) : true;
@@ -79,7 +96,14 @@ export function validateField(field: Field, values: FormValues): string | null {
       }
       if (field.maxSizeMB) {
         const tooBig = files.find((f) => f.size > field.maxSizeMB! * 1024 * 1024);
-        if (tooBig) return `"${tooBig.name}" supera el máximo de ${field.maxSizeMB} MB.`;
+        if (tooBig) {
+          return `"${tooBig.name}" pesa ${formatBytes(tooBig.size)} y el máximo es ${field.maxSizeMB} MB. Elige un archivo más liviano.`;
+        }
+      }
+      // Tope de TODO el envío (no solo de este campo): Vercel rechaza con 413 mudo.
+      const total = totalFileBytes(values);
+      if (total > MAX_REQUEST_BYTES - FORM_TEXT_MARGIN_BYTES) {
+        return `Entre todos los archivos pesan ${formatBytes(total)} y el máximo conjunto es ${formatBytes(MAX_REQUEST_BYTES - FORM_TEXT_MARGIN_BYTES)}. Quita algunas fotos o usa el enlace externo.`;
       }
       return null;
     }

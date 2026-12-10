@@ -3,5 +3,10 @@
   "framework": "astro",
   "installCommand": "pnpm install",
   "buildCommand": "pnpm build",
-  "devCommand": "pnpm exec astro dev --port $PORT"
+  "devCommand": "pnpm exec astro dev --port $PORT",
+  "functions": {
+    "api/send-form.ts": {
+      "maxDuration": 60
+    }
+  }
 }
